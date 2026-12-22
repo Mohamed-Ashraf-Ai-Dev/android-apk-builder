@@ -1,6 +1,6 @@
 # android-apk-builder
 
-Give this repository a `project.zip` and a GitHub Actions run turns it into a signed Android APK. No Gradle, no npm, no Android Studio.
+A sample, not a service. This repository is a working proof that a `project.zip` can become a debug Android APK on GitHub Actions with no Gradle and no Android SDK download. Its inputs are two synthetic sample projects that live in this repository, and its output is a throwaway debug APK signed with the public Android debug key. Nothing here is meant for a real project yet, and nothing here is ready to accept a real signing key.
 
 The pipeline is the one the build tools themselves use, called directly:
 
@@ -13,7 +13,7 @@ project.zip -> aapt2 compile -> aapt2 link -> javac / kotlinc -> d8 -> zipalign 
 Everything that makes a build work is in this repository, and nothing depends on an Actions cache. A cache is evicted after about a week of not being read, and a build that quietly gets slower, or a signing key that quietly disappears, is worse than one that always costs the same.
 
 - `tools/build.sh` drives the pipeline. `tools/resolve_deps.py` turns Maven coordinates into jars. `tools/config.py` validates `build_config.json`. All committed here.
-- The Android SDK, the build tools (`aapt2`, `d8`, `apksigner`, `zipalign`), `android.jar` and a JDK 17 are already installed on GitHub's `ubuntu-latest` runner before the job starts. A Java build downloads nothing at all. If a project asks for a platform that is not on the image, the workflow asks `sdkmanager` for that one platform and nothing else.
+- The Android SDK, the build tools (`aapt2`, `d8`, `apksigner`, `zipalign`), `android.jar` and a JDK (25 on the current image) are already installed on GitHub's `ubuntu-latest` runner before the job starts. A Java build downloads nothing at all. If a project asks for a platform that is not on the image, the workflow asks `sdkmanager` for that one platform and nothing else.
 - The Kotlin compiler is the only tool the runner does not have. It is attached to this repository's release `toolchain-kotlin-2.5.0`, pinned by version and checked against a sha256 that is written into the workflow, so a corrupted or swapped download fails the build instead of being used.
 
 Why a release asset and not a committed directory: `kotlin-compiler-2.5.0.zip` is 91,490,731 bytes (87.3 MiB). Committed to git it would be in every clone forever, including a clone from a phone, and every future change to it would add another copy to history. Release assets are never evicted and are fetched only by a build that actually contains `.kt` files. If the asset is missing the build stops and says so; it never falls back to "latest".
@@ -28,7 +28,7 @@ Five things, at the root of the zip:
 | 2 | `AndroidManifest.xml` | package name, version, permissions, activities, services, receivers |
 | 3 | `res/` | `layout/`, `values/` (`strings.xml`, `colors.xml`), `drawable/`, `mipmap/` |
 | 4 | `dependencies.txt` or `libs.json` | Maven coordinates, one `group:artifact:version` per line; private jars go in `local_libs/` |
-| 5 | `build_config.json` | debug or release, apk or aab, minSdk/targetSdk, signing details for release |
+| 5 | `build_config.json` | debug or release, apk or aab, minSdk/targetSdk |
 
 Optional extras: `lib/<abi>/*.so` is copied into the APK as-is, and `local_libs/*.jar` is compiled against and dexed.
 
@@ -45,19 +45,13 @@ A zip that wraps everything in one top-level folder also works.
   "version_code": 1,
   "version_name": "1.0",
   "java_source": "17",
-  "java_target": "17",
-  "signing": {
-    "keystore_base64": "<base64 of your .jks>",
-    "store_password": "...",
-    "key_alias": "...",
-    "key_password": "..."
-  }
+  "java_target": "17"
 }
 ```
 
-Every key is optional except `signing`, which is required when `build_type` is `release`. A release build with no signing block stops instead of producing an unsigned APK. `keystore_path` works too if the keystore file is inside the zip. Passwords are written to `0600` files in the job's temp directory, passed to `apksigner` by file reference, and never printed.
+`build_type` and `output` both accept a second value, `release` and `aab`, and `tools/config.py` has a code path for a release build that expects signing material. That path is not designed. There is no safe way to hand this pipeline a keystore today, and the README will not describe an unsafe one. Do not put a keystore, a password or any other secret inside a `project.zip`, in a commit, or in a workflow input.
 
-Debug builds are signed with `signing/debug.keystore`, which is committed on purpose. It is the standard public Android debug key (alias `androiddebugkey`, password `android`), it is not a secret, and having one fixed key is what lets build N+1 install over build N on the same phone. Never ship anything signed with it.
+The samples build as debug. Debug builds are signed with `signing/debug.keystore`, which is committed on purpose. It is the standard public Android debug key (alias `androiddebugkey`, password `android`), it is not a secret, and having one fixed key is what lets build N+1 install over build N on the same phone. Never ship anything signed with it.
 
 ## Dependencies: what is supported, and what is refused
 
@@ -82,9 +76,9 @@ Debug builds are signed with `signing/debug.keystore`, which is committed on pur
 
 Three ways, all in the Actions tab:
 
-1. **Start it by hand with a URL.** Actions, `build-apk`, Run workflow, put the URL of a `project.zip` in `project_url`. That is how a phone app would trigger a build: upload the zip somewhere public, start the workflow, get the link back.
-2. **Commit `input/project.zip`.** Any push to `main` that touches it builds it.
-3. **Run it with no input at all.** It packs `sample/` and builds that, which is how the pipeline proves itself on every change.
+1. **Run it with no input at all.** It packs `sample/` and builds that. This is the supported way to use this repository today, and it is how the pipeline proves itself on every change.
+2. **Build the Kotlin sample** with `project_path` set to `sample-kotlin`.
+3. **Point it at an archive.** The workflow also accepts a `project_url`, or an `input/project.zip` committed to the repository. Both of those take whatever is in the archive and publish the result as a release asset, so they are only safe for content that is already public. They exist for the samples.
 
 `project_path` builds any other directory in the repo (`sample-kotlin` for example).
 
@@ -92,10 +86,14 @@ Three ways, all in the Actions tab:
 
 Each run produces:
 
-- `app-debug.apk` (or `app-release.apk`) as a workflow artifact,
+- `app-debug.apk` as a workflow artifact,
 - a GitHub Release `build-<run number>` with the APK attached, and a permanent download link of the form
   `https://github.com/<owner>/<repo>/releases/download/build-<n>/app-debug.apk`,
 - `out/build-info.json` with size, sha256, versions and the wall-clock build time.
+
+## For real projects
+
+None of this is built yet, and this repository is not the place to do it against a real key. A real project needs a private repository or a private input route so the archive is never public, secrets supplied by the platform's own secret store and never carried inside the archive, and artifacts delivered privately to the person who asked for them. Until those three exist, treat this as the sample it is: synthetic inputs, a throwaway debug key, and outputs that anyone can download.
 
 ## Measured times
 
