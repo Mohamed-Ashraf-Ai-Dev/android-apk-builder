@@ -1,0 +1,8 @@
+# group:artifact:version, one per line
+# gson is a plain jar and is used by MainActivity, so a broken resolver or a
+# broken dex step shows up as a compile error or a crash, not as a silent pass.
+com.google.code.gson:gson:2.11.0
+
+# retrofit pulls okhttp and okio transitively: this line proves the resolver
+# walks POMs instead of only downloading the coordinates it was handed.
+com.squareup.retrofit2:retrofit:2.11.0

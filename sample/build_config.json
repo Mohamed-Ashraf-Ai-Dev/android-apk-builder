@@ -1,0 +1,8 @@
+{
+  "build_type": "debug",
+  "output": "apk",
+  "min_sdk": 24,
+  "target_sdk": 35,
+  "version_code": 1,
+  "version_name": "1.0"
+}

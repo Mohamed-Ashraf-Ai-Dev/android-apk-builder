@@ -1,0 +1,144 @@
+name: build-apk
+
+# Builds a signed Android APK from a project.zip with no Gradle.
+#
+# Where the project comes from, in order of precedence:
+#   1. a URL given when the workflow is started by hand (project_url)
+#   2. input/project.zip committed in this repository
+#   3. sample/ packed on the spot (that is the proof build)
+#
+# Nothing here is cached. The Android SDK and JDK are already on the runner;
+# the only tool fetched over the network is the Kotlin compiler, and only for a
+# project that actually contains .kt files. It comes from this repository's own
+# release assets, pinned by version and checked by sha256.
+
+on:
+  workflow_dispatch:
+    inputs:
+      project_url:
+        description: 'URL of a project.zip to build (leave empty to build input/project.zip, or sample/)'
+        required: false
+        default: ''
+      project_path:
+        description: 'Directory to pack when no project_url is given (default: sample)'
+        required: false
+        default: 'sample'
+      make_release:
+        description: 'Attach the APK to a GitHub Release so it has a permanent download link'
+        type: boolean
+        default: true
+  push:
+    branches: [main]
+    paths:
+      - 'input/project.zip'
+      - 'sample/**'
+      - 'tools/**'
+      - '.github/workflows/build-apk.yml'
+
+permissions:
+  contents: write
+
+env:
+  KOTLIN_VERSION: '2.0.21'
+  KOTLIN_SHA256: '0352c0a45bd22f80f6b26e485cd04da8047baa5de54865281fb9f89a4a7bcf2a'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain probe (what the runner already has)
+        run: |
+          echo "ANDROID_SDK_ROOT=${ANDROID_SDK_ROOT:-<unset>}"
+          echo "ANDROID_HOME=${ANDROID_HOME:-<unset>}"
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "build-tools: $(ls "$SDK/build-tools" 2>/dev/null | tr '\n' ' ')"
+          echo "platforms:   $(ls "$SDK/platforms" 2>/dev/null | tr '\n' ' ')"
+          BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+          echo "newest build-tools: $(basename "$BT")"
+          "$BT/aapt2" version || true
+          "$BT/d8" --version || true
+          "$BT/apksigner" --version || true
+          java -version
+          javac -version
+          nproc
+          echo "probe done in ${SECONDS}s"
+
+      - name: Resolve the project
+        env:
+          PROJECT_URL: ${{ inputs.project_url }}
+          PROJECT_PATH: ${{ inputs.project_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          if [ -n "${PROJECT_URL}" ]; then
+            echo "downloading ${PROJECT_URL}"
+            curl -fsSL --retry 3 -o work/project.zip "${PROJECT_URL}"
+          elif [ -f input/project.zip ]; then
+            echo "using input/project.zip from the repository"
+            cp input/project.zip work/project.zip
+          else
+            echo "no project supplied: packing ${PROJECT_PATH:-sample}/ so the pipeline proves itself"
+            bash tools/pack.sh "${PROJECT_PATH:-sample}" work/project.zip
+          fi
+          ls -l work/project.zip
+          unzip -Z1 work/project.zip > work/ziplist.txt
+          head -40 work/ziplist.txt
+
+      - name: Fetch the Kotlin compiler (only if the project has .kt files)
+        id: kotlin
+        run: |
+          set -euo pipefail
+          if ! grep -q '\.kt$' work/ziplist.txt; then
+            echo "no .kt files: skipping the Kotlin compiler, nothing to download"
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "needed=true" >> "$GITHUB_OUTPUT"
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/toolchain-kotlin-${KOTLIN_VERSION}/kotlin-compiler-${KOTLIN_VERSION}.zip"
+          echo "fetching $URL"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kotlin.zip" "$URL"
+          echo "${KOTLIN_SHA256}  $RUNNER_TEMP/kotlin.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/kotlin.zip" -d "$RUNNER_TEMP/kotlin"
+          echo "KOTLIN_HOME=$RUNNER_TEMP/kotlin/kotlinc" >> "$GITHUB_ENV"
+          "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" -version
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          bash tools/build.sh | tee work/build.log
+          {
+            echo "### Build timings"
+            echo '```'
+            grep '^TIMING' work/build.log || true
+            grep -E 'built in [0-9]+s' work/build.log || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-${{ github.run_number }}
+          path: out/*.apk
+          if-no-files-found: error
+
+      - name: Publish a release asset (permanent download link)
+        if: ${{ inputs.make_release == true || inputs.make_release == 'true' || github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          APK="$(ls out/*.apk | head -1)"
+          TAG="build-${GITHUB_RUN_NUMBER}"
+          NOTES="$(cat out/build-info.json)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK" --clobber
+          else
+            gh release create "$TAG" "$APK" --title "Build ${GITHUB_RUN_NUMBER}" --notes "$NOTES"
+          fi
+          ASSET="$(basename "$APK")"
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ASSET}"
+          echo "DOWNLOAD: $URL" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "sha256: $(sha256sum "$APK" | cut -d' ' -f1)" | tee -a "$GITHUB_STEP_SUMMARY"
