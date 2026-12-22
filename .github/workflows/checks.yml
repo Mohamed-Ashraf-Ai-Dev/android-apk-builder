@@ -1,0 +1,35 @@
+name: checks
+
+# THE CHECKS A PULL REQUEST CAN HAVE WITHOUT AN ANDROID BUILD.
+#
+# build-apk only runs on a push to main or a manual dispatch, so before this workflow a pull request
+# to this repository sat with no checks at all - the next change to it, including a change to the
+# workflow that builds other people's apps, was unverified until it was merged. These four checks take
+# seconds, need no SDK, and each one can fail.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  shape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PyYAML
+        run: pip install --quiet pyyaml
+
+      - name: Repository shape
+        run: tools/check-repo-shape.sh "origin/${{ github.base_ref || 'main' }}"
