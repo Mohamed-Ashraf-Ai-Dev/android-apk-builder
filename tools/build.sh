@@ -29,6 +29,9 @@ mkdir -p "$WORK" "$OUT"
 
 # ---------------------------------------------------------------- unpack ----
 log "unpack"
+if [ -z "$PROJECT_ZIP" ] && [ -z "${PROJECT_DIR:-}" ]; then
+  die "nothing to build: set PROJECT_ZIP=/path/to/project.zip or PROJECT_DIR=/path/to/unpacked/project"
+fi
 if [ -n "$PROJECT_ZIP" ]; then
   [ -f "$PROJECT_ZIP" ] || die "PROJECT_ZIP=$PROJECT_ZIP does not exist"
   unzip -q -o "$PROJECT_ZIP" -d "$WORK/project" || die "cannot unzip $PROJECT_ZIP"

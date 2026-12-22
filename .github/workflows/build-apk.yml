@@ -106,9 +106,12 @@ jobs:
           "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" -version
 
       - name: Build
+        env:
+          PROJECT_ZIP: work/project.zip
+          OUT: out
         run: |
           set -euo pipefail
-          bash tools/build.sh | tee work/build.log
+          bash tools/build.sh 2>&1 | tee work/build.log
           {
             echo "### Build timings"
             echo '```'
