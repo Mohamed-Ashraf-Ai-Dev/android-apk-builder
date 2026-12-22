@@ -117,6 +117,18 @@ Two builds that came out of this pipeline, for reference:
 - Java sample: <https://github.com/Mohamed-Ashraf-Ai-Dev/android-apk-builder/releases/download/build-3/app-debug.apk> (312 KB, sha256 `eb773f9d954c5c457e767291eb91017afaea7f20675599a5313b4b8791ce0ad0`)
 - Kotlin sample: <https://github.com/Mohamed-Ashraf-Ai-Dev/android-apk-builder/releases/download/build-4/app-debug.apk> (760 KB)
 
+### It actually runs
+
+`smoke-test.yml` installed the Java build on an Android 11 (API 30, x86_64) emulator, started `MainActivity`, and read back its log line:
+
+```
+I BUILDERTEST: BUILDERTEST OK {"built":"without Gradle","package":"com.mohamed.buildertest","android":"11","sdk":"30","abi":"x86_64","version":"1.0 (1)","gson":"123 bytes of json"}
+```
+
+![the sample app running](docs/emulator.png)
+
+That line is printed only after Gson, a jar that had to be resolved from Maven, compiled against, dexed and loaded at runtime, has produced the JSON. A missing jar or a broken dex step fails before the text appears.
+
 ## Running it locally
 
 ```bash
