@@ -71,6 +71,12 @@ def main():
         cfg = {}
         sys.stderr.write("    no build_config.json, using defaults (debug apk, minSdk 24, targetSdk 35)\n")
 
+    # THE WORKFLOW SELECTS THE OUTPUT, the project decides everything else: an aab is the same build
+    # with a different packaging step, and the signing material still travels inside the project.
+    env_output = os.environ.get("RUU_OUTPUT", "").strip()
+    if env_output:
+        cfg["output"] = env_output
+
     build_type = pick(cfg, "build_type", "debug", str, "build_type").lower()
     if build_type not in ("debug", "release"):
         die('build_type must be "debug" or "release", got %r' % build_type)

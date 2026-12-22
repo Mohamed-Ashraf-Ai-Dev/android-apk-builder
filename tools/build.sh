@@ -59,8 +59,17 @@ python3 "$ROOT/tools/config.py" --project "$PROJ" --work "$WORK" > "$CFG_OUT"
 declare -A CFG=()
 while IFS='=' read -r k v; do [ -n "${k:-}" ] && CFG["$k"]="$v"; done < "$CFG_OUT"
 note "build_type=${CFG[BUILD_TYPE]}  output=${CFG[OUTPUT]}  minSdk=${CFG[MIN_SDK]}  targetSdk=${CFG[TARGET_SDK]}  versionCode=${CFG[VERSION_CODE]}  versionName=${CFG[VERSION_NAME]}"
+AAB=0
 if [ "${CFG[OUTPUT]}" = "aab" ]; then
-  die "output=aab is not supported by this pipeline. An AAB is not a renamed APK: it is a module bundle with a protobuf manifest, per-configuration splits and a different signing record. Producing one here would give you a file Google Play rejects, so the build stops instead. Set \"output\": \"apk\" in build_config.json."
+  # AN AAB IS A BUNDLE, NOT A RENAMED APK: a module zip with a protobuf manifest and resources.pb,
+  # assembled by bundletool. The same compile and dex steps feed it, and the pipeline then proves it
+  # round-trips to an installable universal APK - a bundle that builds but cannot do that is broken in
+  # the way nobody notices until Play rejects the upload.
+  AAB=1
+  if [ -z "${BUNDLETOOL_JAR:-}" ] || [ ! -f "${BUNDLETOOL_JAR:-/nonexistent}" ]; then
+    die "output=aab needs bundletool, and BUNDLETOOL_JAR is not set to a file. The workflow fetches it pinned and checks its sha256; running build.sh by hand means setting BUNDLETOOL_JAR yourself."
+  fi
+  note "output=aab: bundletool at ${BUNDLETOOL_JAR}"
 fi
 if find "$PROJ/src" -name '*.cpp' -o -name '*.cc' -o -name '*.c' | grep -q .; then
   die "C/C++ sources found under src/. This pipeline does not run the NDK or CMake, so it cannot compile them. Prebuild your .so and put it under lib/<abi>/ in the project (it is copied into the APK as-is), or remove the C sources."
@@ -143,6 +152,9 @@ COMPILED="$WORK/compiled-res.zip"
 LINK_ARGS=(-o "$WORK/base.apk" -I "$ANDROID_JAR" --manifest "$PROJ/AndroidManifest.xml" --java "$GEN"
            --min-sdk-version "${CFG[MIN_SDK]}" --target-sdk-version "${CFG[TARGET_SDK]}"
            --version-code "${CFG[VERSION_CODE]}" --version-name "${CFG[VERSION_NAME]}")
+# A bundle carries a PROTOBUF manifest and a resources.pb, and aapt2 only emits those with
+# --proto-format. The APK path keeps the binary format it has always used.
+if [ "$AAB" = "1" ]; then LINK_ARGS+=(--proto-format); fi
 if [ -d "$PROJ/res" ]; then
   "$BT/aapt2" compile --dir "$PROJ/res" -o "$COMPILED" || die "aapt2 compile failed on res/"
   LINK_ARGS+=("$COMPILED")
@@ -210,6 +222,93 @@ fi
 ALIGNED="$WORK/aligned.apk"
 "$BT/zipalign" -f -p 4 "$UNALIGNED" "$ALIGNED" || die "zipalign failed"
 step_done "assemble"
+
+# ----------------------------------------------------------------- bundle ----
+if [ "$AAB" = "1" ]; then
+  log "bundle (bundletool)"
+  MOD_ROOT="$WORK/module"; rm -rf "$MOD_ROOT"; MOD="$MOD_ROOT/base"
+  mkdir -p "$MOD/manifest" "$MOD/dex"
+  PROTO="$WORK/proto"; rm -rf "$PROTO"; mkdir -p "$PROTO"
+  ( cd "$PROTO" && unzip -q "$WORK/base.apk" ) || die "could not unpack the proto apk aapt2 linked"
+  [ -f "$PROTO/AndroidManifest.xml" ] || die "aapt2 did not emit a protobuf AndroidManifest.xml; the bundle needs one"
+  [ -f "$PROTO/resources.pb" ] || die "aapt2 did not emit resources.pb; the bundle needs one"
+  cp "$PROTO/AndroidManifest.xml" "$MOD/manifest/AndroidManifest.xml"
+  cp "$PROTO/resources.pb" "$MOD/resources.pb"
+  [ -d "$PROTO/res" ] && cp -r "$PROTO/res" "$MOD/res"
+  [ -d "$PROTO/assets" ] && cp -r "$PROTO/assets" "$MOD/assets"
+  cp "$DEX_OUT"/*.dex "$MOD/dex/" || die "no dex for the bundle"
+  if [ -d "$PROJ/lib" ]; then cp -r "$PROJ/lib" "$MOD/lib"; note "added lib/ (prebuilt .so) to the bundle"; fi
+  ( cd "$MOD_ROOT" && zip -q -X -r "$WORK/base.zip" base ) || die "could not zip the module"
+  step_done "module zip"
+
+  BUNDLE_ARGS=(--modules="$WORK/base.zip" --output="$OUT/app-${CFG[BUILD_TYPE]}.aab")
+  APKS_ARGS=(--bundle="$OUT/app-${CFG[BUILD_TYPE]}.aab" --output="$WORK/universal.apks" --mode=universal)
+  if [ "${CFG[SIGN_MODE]}" = "keystore" ]; then
+    BUNDLE_ARGS+=(--ks "${CFG[SIGN_KEYSTORE]}" --ks-key-alias "${CFG[SIGN_ALIAS]}"
+                  --ks-pass "file:${CFG[SIGN_STORE_PASS]}" --key-pass "file:${CFG[SIGN_KEY_PASS]}")
+    APKS_ARGS+=(--ks "${CFG[SIGN_KEYSTORE]}" --ks-key-alias "${CFG[SIGN_ALIAS]}"
+                --ks-pass "file:${CFG[SIGN_STORE_PASS]}" --key-pass "file:${CFG[SIGN_KEY_PASS]}")
+    note "bundle signed with the release keystore, alias ${CFG[SIGN_ALIAS]}"
+  else
+    KS="${HOME}/.android/debug.keystore"
+    REPO_DEBUG_KEY="$ROOT/signing/debug.keystore"
+    [ -f "$REPO_DEBUG_KEY" ] && KS="$REPO_DEBUG_KEY"
+    mkdir -p "$(dirname "$KS")"
+    if [ ! -f "$KS" ]; then
+      keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
+        -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+        -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1 || die "keytool could not create a debug keystore"
+    fi
+    BUNDLE_ARGS+=(--ks "$KS" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android)
+    APKS_ARGS+=(--ks "$KS" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android)
+    note "bundle signed with the debug keystore (not for Play Store uploads)"
+  fi
+
+  java -jar "$BUNDLETOOL_JAR" build-bundle "${BUNDLE_ARGS[@]}" || die "bundletool build-bundle failed"
+  java -jar "$BUNDLETOOL_JAR" validate --bundle="$OUT/app-${CFG[BUILD_TYPE]}.aab" \
+    || die "bundletool validate failed - the .aab this pipeline produced is not a valid bundle"
+  step_done "bundle"
+
+  # THE ROUND TRIP IS THE TEST. A bundle that builds but cannot produce an installable APK is broken
+  # in the way nobody notices until Play rejects the upload, so the pipeline proves it here: build the
+  # universal APK out of the bundle, check it is signed, and publish it so the smoke-test can install
+  # it on an emulator.
+  log "universal apk from the bundle"
+  java -jar "$BUNDLETOOL_JAR" build-apks "${APKS_ARGS[@]}" || die "bundletool build-apks --mode=universal failed: the bundle cannot produce an installable APK"
+  rm -rf "$WORK/universal"; mkdir -p "$WORK/universal"
+  ( cd "$WORK/universal" && unzip -q "$WORK/universal.apks" universal.apk ) || die "the universal .apks has no universal.apk inside it"
+  UNIVERSAL="$OUT/app-${CFG[BUILD_TYPE]}-universal.apk"
+  cp "$WORK/universal/universal.apk" "$UNIVERSAL"
+  "$BT/apksigner" verify --print-certs "$UNIVERSAL" > "$WORK/verify-universal.txt" 2>&1 \
+    || die "the universal APK built from this bundle is not correctly signed"
+  note "$(grep -m1 -i 'Signer #1 certificate DN' "$WORK/verify-universal.txt" || true)"
+  step_done "universal"
+
+  TOTAL="$(( $(now) - T0 ))"
+  log "done"
+  note "app-${CFG[BUILD_TYPE]}.aab built in ${TOTAL}s, and it round-trips to an installable universal APK"
+  cat > "$OUT/build-info.json" <<JSON
+{
+  "aab": "app-${CFG[BUILD_TYPE]}.aab",
+  "aab_bytes": $(stat -c%s "$OUT/app-${CFG[BUILD_TYPE]}.aab"),
+  "aab_sha256": "$(sha256sum "$OUT/app-${CFG[BUILD_TYPE]}.aab" | cut -d' ' -f1)",
+  "universal_apk": "$(basename "$UNIVERSAL")",
+  "universal_bytes": $(stat -c%s "$UNIVERSAL"),
+  "universal_sha256": "$(sha256sum "$UNIVERSAL" | cut -d' ' -f1)",
+  "build_type": "${CFG[BUILD_TYPE]}",
+  "min_sdk": ${CFG[MIN_SDK]},
+  "target_sdk": ${CFG[TARGET_SDK]},
+  "version_code": ${CFG[VERSION_CODE]},
+  "version_name": "${CFG[VERSION_NAME]}",
+  "build_tools": "$(basename "$BT")",
+  "platform": "$(basename "$PLATFORM")",
+  "bundletool": "$(java -jar "$BUNDLETOOL_JAR" version 2>/dev/null | head -1)",
+  "seconds": $TOTAL
+}
+JSON
+  cat "$OUT/build-info.json"
+  exit 0
+fi
 
 # ------------------------------------------------------------------- sign ----
 log "sign (apksigner)"

@@ -49,7 +49,26 @@ A zip that wraps everything in one top-level folder also works.
 }
 ```
 
-`build_type` and `output` both accept a second value, `release` and `aab`, and `tools/config.py` has a code path for a release build that expects signing material. That path is not designed. There is no safe way to hand this pipeline a keystore today, and the README will not describe an unsafe one. Do not put a keystore, a password or any other secret inside a `project.zip`, in a commit, or in a workflow input.
+### Release builds: the key travels inside the project zip
+
+`build_type` accepts `release`. A release build signs with a keystore that comes in **inside the project zip**, in the `signing` block of `build_config.json`:
+
+```json
+{
+  "build_type": "release",
+  "signing": { "keystore_path": "release.jks", "store_password": "...", "key_alias": "...", "key_password": "..." }
+}
+```
+
+`tools/config.py` reads it, writes the keystore and both passwords to 0600 files under the work directory, and prints only their paths - no secret value reaches the log. It refuses a release build with no `signing` block rather than quietly signing with the debug key.
+
+**The cost of this design, stated plainly:** the zip is uploaded to this repository, so the keystore is in this repository for as long as the build runs, and this repository is public by its owner's decision. The protection therefore has to come from the lifecycle rather than from visibility: the project and the key are deleted when the build finishes, and the branch is rewritten so nothing survives in history. Until that cleanup exists, do not upload a real keystore here.
+
+### AAB
+
+`output` accepts `aab`. The pipeline builds the bundle with bundletool, the second tool it fetches and pins exactly like the Kotlin compiler: version `1.17.2`, sha256 `2d4ad908faea64047c1cc9cb747e6aa667c6ab192e09607bd16b67246a8cd6ae`, from the official release, nothing cached, fetched only when the output is an aab. Resources are linked with `--proto-format` (a bundle carries a protobuf manifest and `resources.pb`), the module zip is assembled as `base/manifest`, `base/resources.pb`, `base/res`, `base/dex`, `base/lib`, `bundletool build-bundle` signs it with the same signing inputs, and `bundletool validate` proves it is a bundle and not a zip with the right name.
+
+Then it proves the bundle round-trips: `bundletool build-apks --mode=universal` must produce a universal APK, and that APK must pass `apksigner verify`. Both the `.aab` and the universal APK are published, because **an AAB cannot be installed on a device** - it is for upload only, and the universal APK is the installable one.
 
 The samples build as debug. Debug builds are signed with `signing/debug.keystore`, which is committed on purpose. It is the standard public Android debug key (alias `androiddebugkey`, password `android`), it is not a secret, and having one fixed key is what lets build N+1 install over build N on the same phone. Never ship anything signed with it.
 

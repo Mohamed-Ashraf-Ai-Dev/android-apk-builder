@@ -23,6 +23,11 @@ on:
         description: 'Directory to pack when no project_url is given (default: sample)'
         required: false
         default: 'sample'
+      output:
+        description: 'apk, or aab (an AAB is for upload only: it cannot be installed on a device)'
+        type: choice
+        options: [apk, aab]
+        default: apk
       make_release:
         description: 'Attach the APK to a GitHub Release so it has a permanent download link'
         type: boolean
@@ -41,6 +46,10 @@ permissions:
 env:
   KOTLIN_VERSION: '2.5.0'
   KOTLIN_SHA256: 'eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27'
+  # The second tool this pipeline fetches, pinned the same way as the first: exact version, sha256
+  # checked before use, from the official release, never cached.
+  BUNDLETOOL_VERSION: '1.17.2'
+  BUNDLETOOL_SHA256: '2d4ad908faea64047c1cc9cb747e6aa667c6ab192e09607bd16b67246a8cd6ae'
 
 jobs:
   build:
@@ -105,10 +114,23 @@ jobs:
           echo "KOTLIN_HOME=$RUNNER_TEMP/kotlin/kotlinc" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/kotlin/kotlinc/bin/kotlinc" -version
 
+      - name: Fetch bundletool (only when the output is an aab)
+        id: bundletool
+        if: ${{ inputs.output == 'aab' }}
+        run: |
+          set -euo pipefail
+          URL="https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
+          echo "fetching $URL"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bundletool.jar" "$URL"
+          echo "${BUNDLETOOL_SHA256}  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
+          java -jar "$RUNNER_TEMP/bundletool.jar" version
+          echo "BUNDLETOOL_JAR=$RUNNER_TEMP/bundletool.jar" >> "$GITHUB_ENV"
+
       - name: Build
         env:
           PROJECT_ZIP: work/project.zip
           OUT: out
+          RUU_OUTPUT: ${{ inputs.output }}
         run: |
           set -euo pipefail
           bash tools/build.sh 2>&1 | tee work/build.log
@@ -123,8 +145,10 @@ jobs:
       - name: Upload the APK
         uses: actions/upload-artifact@v4
         with:
-          name: apk-${{ github.run_number }}
-          path: out/*.apk
+          name: ${{ inputs.output || 'apk' }}-${{ github.run_number }}
+          path: |
+            out/*.apk
+            out/*.aab
           if-no-files-found: error
 
       - name: Publish a release asset (permanent download link)
@@ -133,13 +157,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          APK="$(ls out/*.apk | head -1)"
+          mapfile -t PRODUCTS < <(ls out/*.apk out/*.aab 2>/dev/null)
+          if [ "${#PRODUCTS[@]}" -eq 0 ]; then echo "::error::nothing to publish in out/"; exit 1; fi
+          APK="${PRODUCTS[0]}"
           TAG="build-${GITHUB_RUN_NUMBER}"
           NOTES="$(cat out/build-info.json)"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$APK" --clobber
+            gh release upload "$TAG" "${PRODUCTS[@]}" --clobber
           else
-            gh release create "$TAG" "$APK" --title "Build ${GITHUB_RUN_NUMBER}" --notes "$NOTES"
+            gh release create "$TAG" "${PRODUCTS[@]}" --title "Build ${GITHUB_RUN_NUMBER}" --notes "$NOTES"
+          fi
+          if ls out/*.aab >/dev/null 2>&1; then
+            echo "NOTE: an .aab is for upload only - it cannot be installed on a device. Install the universal apk that ships beside it." | tee -a "$GITHUB_STEP_SUMMARY"
           fi
           ASSET="$(basename "$APK")"
           URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/${ASSET}"
