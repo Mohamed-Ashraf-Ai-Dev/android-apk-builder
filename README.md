@@ -49,7 +49,20 @@ A zip that wraps everything in one top-level folder also works.
 }
 ```
 
-`build_type` and `output` both accept a second value, `release` and `aab`, and `tools/config.py` has a code path for a release build that expects signing material. That path is not designed. There is no safe way to hand this pipeline a keystore today, and the README will not describe an unsafe one. Do not put a keystore, a password or any other secret inside a `project.zip`, in a commit, or in a workflow input.
+`build_type` accepts `release`. A release build is signed with a keystore that comes from four repository secrets and never from the project archive, a commit, or a workflow input:
+
+| Secret | What it is |
+| --- | --- |
+| `KEYSTORE_BASE64` | the keystore file, base64 encoded (`base64 -w0 release.jks`) |
+| `KEYSTORE_PASSWORD` | the keystore's store password |
+| `KEY_ALIAS` | the key alias inside it |
+| `KEY_PASSWORD` | that key's password |
+
+Set them in Settings -> Secrets and variables -> Actions, then run the workflow with `build_type: release`. The signing step runs before anything is built: it decodes the keystore to `$RUNNER_TEMP` at mode 0600, proves the password and the alias with `keytool -list`, and passes the material to `tools/config.py` through the environment, which writes it to 0600 files under the work directory and prints only their paths. No secret value reaches the log.
+
+If any of the four is missing the run FAILS, before the build starts, with an error that names every missing secret. It does not skip itself and it does not fall back to the debug key: a "release" signed with a key nobody holds installs and then cannot be updated, which is worse than no release at all.
+
+`output` accepts `aab` as a second value. That path is not implemented yet - `tools/build.sh` refuses it by name rather than producing something that is not a bundle - and it needs the same four signing inputs when it lands. An AAB is for upload only: it cannot be installed on a device, which is the thing people get wrong about it.
 
 The samples build as debug. Debug builds are signed with `signing/debug.keystore`, which is committed on purpose. It is the standard public Android debug key (alias `androiddebugkey`, password `android`), it is not a secret, and having one fixed key is what lets build N+1 install over build N on the same phone. Never ship anything signed with it.
 

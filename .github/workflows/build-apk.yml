@@ -23,6 +23,11 @@ on:
         description: 'Directory to pack when no project_url is given (default: sample)'
         required: false
         default: 'sample'
+      build_type:
+        description: 'debug, or release (release needs the four signing secrets and FAILS if they are missing)'
+        type: choice
+        options: [debug, release]
+        default: debug
       make_release:
         description: 'Attach the APK to a GitHub Release so it has a permanent download link'
         type: boolean
@@ -65,6 +70,52 @@ jobs:
           javac -version
           nproc
           echo "probe done in ${SECONDS}s"
+
+      - name: Release signing material (fails loudly, never skips)
+        id: signing
+        env:
+          WANT: ${{ inputs.build_type }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          WANT="${WANT:-debug}"
+          if [ "$WANT" != "release" ]; then
+            echo "build_type=${WANT}: the debug key is generated in-run, no secrets needed"
+            echo "RUU_BUILD_TYPE=${WANT}" >> "$GITHUB_ENV"
+            exit 0
+          fi
+          # A RELEASE BUILD EITHER SIGNS WITH THE REAL KEY OR STOPS. It never skips itself quietly and
+          # never falls back to the debug key: a "release" signed with a key nobody holds installs and
+          # then cannot be updated, which is worse than no release at all.
+          missing=""
+          for name in KEYSTORE_BASE64 KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD; do
+            eval "value=\${$name:-}"
+            if [ -z "$value" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error title=Release signing is not configured::build_type=release needs four repository secrets and these are missing:$missing. Add all four (KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD) in Settings -> Secrets and variables -> Actions, then run this again. Nothing was built."
+            echo "### Release signing is not configured" >> "$GITHUB_STEP_SUMMARY"
+            echo "Missing secrets:$missing" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          chmod 600 "$RUNNER_TEMP/release.jks"
+          size=$(stat -c%s "$RUNNER_TEMP/release.jks")
+          if [ "$size" -lt 100 ]; then
+            echo "::error::KEYSTORE_BASE64 decoded to only $size bytes, which is not a keystore"
+            exit 1
+          fi
+          # keytool proves the password and the alias match the keystore before a 30-minute build
+          # starts, so a wrong secret fails here instead of at apksigner with a cryptic message.
+          keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$KEYSTORE_PASSWORD" -alias "$KEY_ALIAS" >/dev/null \
+            || { echo "::error::the release keystore, KEYSTORE_PASSWORD and KEY_ALIAS do not agree - keytool could not list the alias"; exit 1; }
+          python3 -c 'import base64,json,sys; p,s,a,k=sys.argv[1:5]; b=base64.b64encode(open(p,"rb").read()).decode(); print("RUU_BUILD_TYPE=release"); print("RUU_SIGNING_JSON="+json.dumps({"keystore_base64":b,"store_password":s,"key_alias":a,"key_password":k}))' "$RUNNER_TEMP/release.jks" "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" >> "$GITHUB_ENV"
+          echo "release signing: keystore $size bytes, alias $KEY_ALIAS, verified with keytool"
+          echo "### Release signing" >> "$GITHUB_STEP_SUMMARY"
+          echo "Keystore verified with keytool, alias \`$KEY_ALIAS\`. The four secret values are never printed." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Resolve the project
         env:
@@ -123,7 +174,7 @@ jobs:
       - name: Upload the APK
         uses: actions/upload-artifact@v4
         with:
-          name: apk-${{ github.run_number }}
+          name: apk-${{ inputs.build_type || 'debug' }}-${{ github.run_number }}
           path: out/*.apk
           if-no-files-found: error
 

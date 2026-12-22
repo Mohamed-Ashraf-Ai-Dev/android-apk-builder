@@ -71,6 +71,27 @@ def main():
         cfg = {}
         sys.stderr.write("    no build_config.json, using defaults (debug apk, minSdk 24, targetSdk 35)\n")
 
+    # THE WORKFLOW SUPPLIES RELEASE SIGNING MATERIAL THROUGH THE ENVIRONMENT, so a project zip never
+    # has to carry a keystore or a password and the secrets stay in repository secrets. Both overrides
+    # are optional: with neither set, the project's own build_config.json decides, exactly as before.
+    # RUU_BUILD_TYPE=release with no RUU_SIGNING_JSON still fails below, because a release build with
+    # no signing block is refused rather than quietly signed with the debug key.
+    env_build_type = os.environ.get("RUU_BUILD_TYPE", "").strip()
+    if env_build_type:
+        cfg["build_type"] = env_build_type
+    env_output = os.environ.get("RUU_OUTPUT", "").strip()
+    if env_output:
+        cfg["output"] = env_output
+    env_signing = os.environ.get("RUU_SIGNING_JSON", "").strip()
+    if env_signing:
+        try:
+            parsed_signing = json.loads(env_signing)
+        except ValueError as exc:
+            die("RUU_SIGNING_JSON is not valid JSON: %s" % exc)
+        if not isinstance(parsed_signing, dict):
+            die("RUU_SIGNING_JSON must be a JSON object")
+        cfg["signing"] = parsed_signing
+
     build_type = pick(cfg, "build_type", "debug", str, "build_type").lower()
     if build_type not in ("debug", "release"):
         die('build_type must be "debug" or "release", got %r' % build_type)

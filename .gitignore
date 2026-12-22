@@ -5,3 +5,4 @@ work/
 *.keystore
 *.jks
 .DS_Store
+__pycache__/
