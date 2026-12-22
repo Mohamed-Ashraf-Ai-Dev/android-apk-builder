@@ -14,9 +14,9 @@ Everything that makes a build work is in this repository, and nothing depends on
 
 - `tools/build.sh` drives the pipeline. `tools/resolve_deps.py` turns Maven coordinates into jars. `tools/config.py` validates `build_config.json`. All committed here.
 - The Android SDK, the build tools (`aapt2`, `d8`, `apksigner`, `zipalign`), `android.jar` and a JDK 17 are already installed on GitHub's `ubuntu-latest` runner before the job starts. A Java build downloads nothing at all. If a project asks for a platform that is not on the image, the workflow asks `sdkmanager` for that one platform and nothing else.
-- The Kotlin compiler is the only tool the runner does not have. It is attached to this repository's release `toolchain-kotlin-2.0.21`, pinned by version and checked against a sha256 that is written into the workflow, so a corrupted or swapped download fails the build instead of being used.
+- The Kotlin compiler is the only tool the runner does not have. It is attached to this repository's release `toolchain-kotlin-2.5.0`, pinned by version and checked against a sha256 that is written into the workflow, so a corrupted or swapped download fails the build instead of being used.
 
-Why a release asset and not a committed directory: `kotlin-compiler-2.0.21.zip` is 85,822,011 bytes (81.9 MiB). Committed to git it would be in every clone forever, including a clone from a phone, and every future change to it would add another copy to history. Release assets are never evicted and are fetched only by a build that actually contains `.kt` files. If the asset is missing the build stops and says so; it never falls back to "latest".
+Why a release asset and not a committed directory: `kotlin-compiler-2.5.0.zip` is 91,490,731 bytes (87.3 MiB). Committed to git it would be in every clone forever, including a clone from a phone, and every future change to it would add another copy to history. Release assets are never evicted and are fetched only by a build that actually contains `.kt` files. If the asset is missing the build stops and says so; it never falls back to "latest".
 
 ## What goes in project.zip
 
@@ -102,7 +102,7 @@ Wall-clock, on `ubuntu-latest`, measured by the workflow itself (`TIMING` lines 
 | project | what is downloaded | total |
 |---------|--------------------|-------|
 | `sample/` (Java) | nothing | see the table below |
-| `sample-kotlin/` (Kotlin) | 82 MiB Kotlin compiler | see the table below |
+| `sample-kotlin/` (Kotlin) | 87 MiB Kotlin compiler | see the table below |
 
 The numbers are filled in from the first real runs, not estimated.
 

@@ -39,8 +39,8 @@ permissions:
   contents: write
 
 env:
-  KOTLIN_VERSION: '2.0.21'
-  KOTLIN_SHA256: '0352c0a45bd22f80f6b26e485cd04da8047baa5de54865281fb9f89a4a7bcf2a'
+  KOTLIN_VERSION: '2.5.0'
+  KOTLIN_SHA256: 'eed3e0c994d7588d27f74e80c5623a97118006d78ed2c5bb756af97903815a27'
 
 jobs:
   build:

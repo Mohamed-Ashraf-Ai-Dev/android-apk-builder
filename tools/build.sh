@@ -76,6 +76,11 @@ note "build-tools: $(ls "$SDK/build-tools" 2>/dev/null | tr '\n' ' ')"
 want_bt="${CFG[BUILD_TOOLS]:-}"
 if [ -n "$want_bt" ] && [ -d "$SDK/build-tools/$want_bt" ]; then
   BT="$SDK/build-tools/$want_bt"
+elif [ -d "$SDK/build-tools/${CFG[TARGET_SDK]}.0.0" ]; then
+  # prefer the build-tools that match the platform, so the two never disagree
+  BT="$SDK/build-tools/${CFG[TARGET_SDK]}.0.0"
+elif compgen -G "$SDK/build-tools/${CFG[TARGET_SDK]}.*" > /dev/null; then
+  BT="$(ls -d "$SDK"/build-tools/"${CFG[TARGET_SDK]}".* 2>/dev/null | sort -V | tail -1)"
 else
   BT="$(ls -d "$SDK"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)"
 fi
