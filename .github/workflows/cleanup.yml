@@ -1,0 +1,65 @@
+name: cleanup
+
+# TIDYING UP, NOT PROTECTION.
+#
+# This repository is public and its builds are throwaway. Over time it accumulates two kinds of
+# clutter that cost nothing to delete and something to keep: workflow runs, and the artifacts they
+# upload. Both have retention set by GitHub anyway, and this job just gets there sooner and says how
+# much it removed.
+#
+# WHAT IT DOES: deletes workflow runs older than KEEP_DAYS and the artifacts older than KEEP_DAYS.
+# WHAT IT DOES NOT DO, and must never be changed to do: it does not rewrite history, it does not
+# delete or force-push a branch, and it does not remove a signing key from anywhere. A rewrite cannot
+# reach a clone someone already made, so no job can honestly claim to erase a key, and this one does
+# not claim it. If a line in here cannot be described as tidying up, it does not belong here.
+#
+# The guard for that promise is check 5 of tools/check-repo-shape.sh, which fails on a history
+# rewrite, a branch deletion or a force push appearing in this file.
+
+on:
+  schedule:
+    - cron: '17 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      keep_days:
+        description: 'keep runs and artifacts newer than this many days'
+        required: false
+        default: '30'
+
+permissions:
+  contents: read
+  actions: write
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Prune old runs and artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          KEEP_DAYS: ${{ inputs.keep_days || '30' }}
+        run: |
+          set -euo pipefail
+          case "$KEEP_DAYS" in ''|*[!0-9]*) echo "keep_days must be a whole number of days, got '$KEEP_DAYS'" >&2; exit 2;; esac
+          cutoff=$(date -u -d "-${KEEP_DAYS} days" +%Y-%m-%dT%H:%M:%SZ)
+          echo "cutoff: deleting what is older than $cutoff"
+
+          artifacts=0
+          while read -r id created; do
+            [ -n "$id" ] || continue
+            gh api -X DELETE "repos/$REPO/actions/artifacts/$id" >/dev/null
+            artifacts=$((artifacts + 1))
+          done < <(gh api --paginate "repos/$REPO/actions/artifacts?per_page=100" \
+                     --jq ".artifacts[] | select(.created_at < \"$cutoff\") | \"\(.id) \(.created_at)\"")
+
+          runs=0
+          while read -r id created; do
+            [ -n "$id" ] || continue
+            gh api -X DELETE "repos/$REPO/actions/runs/$id" >/dev/null
+            runs=$((runs + 1))
+          done < <(gh api --paginate "repos/$REPO/actions/runs?per_page=100" \
+                     --jq ".workflow_runs[] | select(.status == \"completed\" and .created_at < \"$cutoff\") | \"\(.id) \(.created_at)\"")
+
+          echo "cleanup: kept_days=$KEEP_DAYS cutoff=$cutoff artifacts_deleted=$artifacts runs_deleted=$runs"

@@ -33,3 +33,6 @@ jobs:
 
       - name: Repository shape
         run: tools/check-repo-shape.sh "origin/${{ github.base_ref || 'main' }}"
+
+      - name: Cleanup job guard
+        run: tools/check-cleanup.sh
