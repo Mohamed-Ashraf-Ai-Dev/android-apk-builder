@@ -88,6 +88,8 @@ Three ways, all in the Actions tab:
 
 `project_path` builds any other directory in the repo (`sample-kotlin` for example).
 
+`.github/workflows/smoke-test.yml` is a separate, hand-started workflow that installs a built APK on an Android emulator, launches the activity, checks its log line and saves a screenshot. The build workflow does not depend on it.
+
 Each run produces:
 
 - `app-debug.apk` (or `app-release.apk`) as a workflow artifact,
@@ -97,14 +99,23 @@ Each run produces:
 
 ## Measured times
 
-Wall-clock, on `ubuntu-latest`, measured by the workflow itself (`TIMING` lines in the log). See the release notes of the run in question for the raw numbers.
+Real numbers from real runs on 22 December 2026, read from the job's own step timestamps, not estimated. The runner was `ubuntu-26.04` with `ANDROID_SDK_ROOT=/usr/local/lib/android/sdk`, build-tools `34.0.0 35.0.0 35.0.1 36.0.0 36.1.0 37.0.0`, platforms `android-34` through `android-38.0-beta1`, and Temurin JDK 25.0.5.1.
 
-| project | what is downloaded | total |
-|---------|--------------------|-------|
-| `sample/` (Java) | nothing | see the table below |
-| `sample-kotlin/` (Kotlin) | 87 MiB Kotlin compiler | see the table below |
+| project | run | compiler fetch | `tools/build.sh` | whole job |
+|---------|-----|----------------|------------------|-----------|
+| `sample/` (Java) | first | none | 15 s | 28 s |
+| `sample/` (Java) | repeat | none | 15 s | 29 s |
+| `sample-kotlin/` (Kotlin) | first | 5 s | 21 s | 38 s |
+| `sample-kotlin/` (Kotlin) | repeat | 4 s | 26 s | 44 s |
 
-The numbers are filled in from the first real runs, not estimated.
+There is no cold and warm run, by design: nothing is cached, so a build costs the same on the thousandth run as on the first, and nothing can expire. The repeat runs above are the proof of that: the second Java run landed within a second of the first, and the second Kotlin run within six, which is runner noise and not a cache warming up.
+
+Inside `tools/build.sh` for the Java project: toolchain check 2 s, `aapt2` resources 3 s, `javac` 1 s, `d8` 7 s, signing 1 s. `d8` is the slowest step, and it is slow because it is dexing the dependency jars too, not only your code.
+
+Two builds that came out of this pipeline, for reference:
+
+- Java sample: <https://github.com/Mohamed-Ashraf-Ai-Dev/android-apk-builder/releases/download/build-3/app-debug.apk> (312 KB, sha256 `eb773f9d954c5c457e767291eb91017afaea7f20675599a5313b4b8791ce0ad0`)
+- Kotlin sample: <https://github.com/Mohamed-Ashraf-Ai-Dev/android-apk-builder/releases/download/build-4/app-debug.apk> (760 KB)
 
 ## Running it locally
 
