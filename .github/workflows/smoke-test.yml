@@ -1,0 +1,101 @@
+name: smoke-test
+
+# Installs a built APK on an Android emulator and checks that the activity
+# actually starts and logs its proof line. This is the only step that proves
+# the APK runs rather than merely exists.
+#
+# Start it by hand: Actions -> smoke-test -> Run workflow. Give it either a URL
+# to an APK or the release tag of a build (for example build-3).
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: 'Direct URL of an .apk to install (leave empty to use release_tag)'
+        required: false
+        default: ''
+      release_tag:
+        description: 'Release tag to take app-debug.apk from, for example build-3'
+        required: false
+        default: ''
+      package:
+        description: 'Application package to launch'
+        required: false
+        default: 'com.mohamed.buildertest'
+      activity:
+        description: 'Activity to launch'
+        required: false
+        default: '.MainActivity'
+      log_tag:
+        description: 'Log tag whose proof line is checked'
+        required: false
+        default: 'BUILDERTEST'
+
+permissions:
+  contents: read
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get the APK
+        env:
+          APK_URL: ${{ inputs.apk_url }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p apk
+          if [ -n "${APK_URL}" ]; then
+            curl -fsSL -o apk/app.apk "${APK_URL}"
+          elif [ -n "${RELEASE_TAG}" ]; then
+            curl -fsSL -o apk/app.apk "https://github.com/${GITHUB_REPOSITORY}/releases/download/${RELEASE_TAG}/app-debug.apk"
+          else
+            echo "give apk_url or release_tag" >&2
+            exit 1
+          fi
+          ls -l apk/app.apk
+          "$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs apk/app.apk
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Run it on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -no-audio -no-boot-anim -no-snapshot
+          script: |
+            set -euo pipefail
+            adb install -r apk/app.apk
+            adb logcat -c
+            adb shell am start -W -n "${{ inputs.package }}/${{ inputs.activity }}"
+            sleep 5
+            adb logcat -d -s "${{ inputs.log_tag }}" | tee logcat.txt
+            if ! grep -q 'OK' logcat.txt; then
+              echo "the app did not log its proof line" >&2
+              adb logcat -d | tail -50 >&2
+              exit 1
+            fi
+            adb shell dumpsys activity activities | grep -m3 "${{ inputs.package }}"
+            adb exec-out screencap -p > screen.png
+            ls -l screen.png
+
+      - name: Keep the evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke-evidence
+          path: |
+            logcat.txt
+            screen.png
+          if-no-files-found: warn
