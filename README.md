@@ -88,7 +88,7 @@ The samples build as debug. Debug builds are signed with `signing/debug.keystore
 - **`jar` packaging: fully supported.** Downloaded, put on the compile classpath, dexed.
 - **`aar` packaging: supported only for its code.** `classes.jar` and `libs/*.jar` are used. If the AAR also carries `res/`, `assets/`, `jni/`, `proguard.txt`, a non-empty `R.txt`, or a manifest that declares components, permissions or features, **the build stops and names the library**. Merging those is Gradle's job. A resolver that dropped them would hand you an APK that compiles, installs and then crashes on a missing resource, and that is worse than a refusal.
 - **`.aar` in `local_libs/`: refused**, for the same reason.
-- **`output: "aab"`: refused.** An AAB is not a renamed APK (protobuf manifest, per-configuration splits, different signing record), and a file Google Play rejects is worse than an error message.
+- **`output: "aab"`: supported, and not yet exercised end to end.** The bundle is built with bundletool and proved by a universal round trip in the same job (see [AAB](#aab)). No run has produced one yet, so treat that path as built and code-read rather than proven.
 - **`.cpp` / `.c` sources: refused.** There is no NDK or CMake in this pipeline. Prebuild the `.so` and drop it in `lib/<abi>/`.
 
 ## Running a build
@@ -155,11 +155,11 @@ bash tools/pack.sh sample work/project.zip
 PROJECT_ZIP=work/project.zip bash tools/build.sh
 ```
 
-`tools/scan-secrets.sh` scans the tree for credentials, keys and personal contact details and fails if it finds any. Run it before pushing; CI runs it too.
+`tools/scan-secrets.sh` scans the tree for credentials, keys and personal contact details and fails if it finds any. Run it before pushing. No workflow runs it: it is a check you run, not one CI enforces.
 
 ## Limits worth knowing
 
-- APK only. No AAB, no NDK, no AAR resource or manifest merging, no build variants, no product flavours, no resource shrinking, no R8 shrinking beyond what `d8` does, no instrumentation tests, no signing config rotation.
+- APK and AAB, and the AAB path is built and code-read but has not produced a bundle in a run yet. No NDK, no AAR resource or manifest merging, no build variants, no product flavours, no resource shrinking, no R8 shrinking beyond what `d8` does, no instrumentation tests, no signing config rotation.
 - One module per project. There is no multi-module graph.
 - `aapt2` compiles resources; anything that expects `gradle`'s `androidTest`, `test`, `flavor` or `buildConfig` fields is not generated.
 - Kotlin builds pay the compiler download and about ten extra seconds of `d8` on the Kotlin standard library.
