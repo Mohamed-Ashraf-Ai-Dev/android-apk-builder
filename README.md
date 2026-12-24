@@ -66,7 +66,9 @@ A zip that wraps everything in one top-level folder also works.
 
 ### AAB
 
-`output` accepts `aab`. The pipeline builds the bundle with bundletool, the second tool it fetches and pins exactly like the Kotlin compiler: version `1.17.2`, sha256 `2d4ad908faea64047c1cc9cb747e6aa667c6ab192e09607bd16b67246a8cd6ae`, from the official release, nothing cached, fetched only when the output is an aab. Resources are linked with `--proto-format` (a bundle carries a protobuf manifest and `resources.pb`), the module zip is assembled as `base/manifest`, `base/resources.pb`, `base/res`, `base/dex`, `base/lib`, `bundletool build-bundle` signs it with the same signing inputs, and `bundletool validate` proves it is a bundle and not a zip with the right name.
+`output` accepts `aab`. The pipeline builds the bundle with bundletool, the second tool it fetches and pins exactly like the Kotlin compiler: version `1.17.2`, sha256 `2d4ad908faea64047c1cc9cb747e6aa667c6ab192e09607bd16b67246a8cd6ae`, from the official release, nothing cached, fetched only when the output is an aab. Resources are linked with `--proto-format` (a bundle carries a protobuf manifest and `resources.pb`), and the module zip carries those entries at its **root** - `manifest/AndroidManifest.xml`, `resources.pb`, `dex/`, plus `res/`, `assets/` and `lib/` when the project has them - because bundletool reads the module from the zip root and rejects a module wrapped in a directory of its own name.
+
+`bundletool build-bundle` writes the bundle **unsigned**: it has no signing inputs and refuses the flags that look as if it has them. `jarsigner` signs the `.aab` afterwards with the same signing inputs, which is the tool Play documents for a bundle, and `jarsigner -verify` must then print `jar verified` before the pipeline goes on. `bundletool validate` proves it is a bundle and not a zip with the right name.
 
 Then it proves the bundle round-trips: `bundletool build-apks --mode=universal` must produce a universal APK, and that APK must pass `apksigner verify`. Both the `.aab` and the universal APK are published, because **an AAB cannot be installed on a device** - it is for upload only, and the universal APK is the installable one.
 
@@ -88,7 +90,7 @@ The samples build as debug. Debug builds are signed with `signing/debug.keystore
 - **`jar` packaging: fully supported.** Downloaded, put on the compile classpath, dexed.
 - **`aar` packaging: supported only for its code.** `classes.jar` and `libs/*.jar` are used. If the AAR also carries `res/`, `assets/`, `jni/`, `proguard.txt`, a non-empty `R.txt`, or a manifest that declares components, permissions or features, **the build stops and names the library**. Merging those is Gradle's job. A resolver that dropped them would hand you an APK that compiles, installs and then crashes on a missing resource, and that is worse than a refusal.
 - **`.aar` in `local_libs/`: refused**, for the same reason.
-- **`output: "aab"`: supported, and not yet exercised end to end.** The bundle is built with bundletool and proved by a universal round trip in the same job (see [AAB](#aab)). No run has produced one yet, so treat that path as built and code-read rather than proven.
+- **`output: "aab"`: supported, and exercised end to end.** A dispatched run on 24 Dec 2026 (run `51548361326`, head `791c69bb`) produced `app-debug.aab`, 306,448 bytes, sha256 `014d6f33da2e1034794fba1a248d5a9b22e50e75ca7990beb67e97cdd8492ec9`, signed by `jarsigner` and verified, with a universal APK of 311,713 bytes built from it and checked by `apksigner verify` (see [AAB](#aab)). It was a **debug** bundle: the sample carries no signing block, and `tools/config.py` refuses a release build without one, so a release AAB needs a keystore the repository deliberately does not have. Getting to that first successful run took three failed ones, all three on defects in `tools/build.sh` rather than on the runner: build-bundle refused the signing flags, the module was zipped one directory too deep, and the jarsigner alias sat in the wrong argument position.
 - **`.cpp` / `.c` sources: refused.** There is no NDK or CMake in this pipeline. Prebuild the `.so` and drop it in `lib/<abi>/`.
 
 ## Running a build
@@ -159,7 +161,7 @@ PROJECT_ZIP=work/project.zip bash tools/build.sh
 
 ## Limits worth knowing
 
-- APK and AAB, and the AAB path is built and code-read but has not produced a bundle in a run yet. No NDK, no AAR resource or manifest merging, no build variants, no product flavours, no resource shrinking, no R8 shrinking beyond what `d8` does, no instrumentation tests, no signing config rotation.
+- APK and AAB, and the AAB path has produced a bundle in a dispatched run: 306,448 bytes, signed, with a universal APK round trip. No NDK, no AAR resource or manifest merging, no build variants, no product flavours, no resource shrinking, no R8 shrinking beyond what `d8` does, no instrumentation tests, no signing config rotation.
 - One module per project. There is no multi-module graph.
 - `aapt2` compiles resources; anything that expects `gradle`'s `androidTest`, `test`, `flavor` or `buildConfig` fields is not generated.
 - Kotlin builds pay the compiler download and about ten extra seconds of `d8` on the Kotlin standard library.
