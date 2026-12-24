@@ -18,7 +18,7 @@
 #   4. it still deletes old artifacts and old runs, and skips a run that has not completed
 #   5. no claim, in the file or in this repository's cleanup description, that a key is erased
 #
-# usage: tools/check-cleanup.sh
+# usage: tools/check-cleanup.sh [workflow-file]      default: .github/workflows/cleanup.yml
 set -uo pipefail
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root" || exit 2
@@ -26,7 +26,11 @@ fail=0
 say() { printf '%s\n' "$*"; }
 bad() { printf 'FAIL: %s\n' "$*"; fail=1; }
 
-wf=.github/workflows/cleanup.yml
+# THE FILE IS AN ARGUMENT SO THE RED-PROOF CAN HAND THIS GUARD A MUTATED COPY. Defaulting to the
+# committed path keeps every caller that existed before this line working, and the red-proof is
+# the only caller that passes anything: a guard that can only read one hardcoded path can only be
+# proved against that path, which is the same as not being proved at all.
+wf=${1:-.github/workflows/cleanup.yml}
 
 say "== 1. $wf parses =="
 python3 - "$wf" <<'PY' || fail=1
