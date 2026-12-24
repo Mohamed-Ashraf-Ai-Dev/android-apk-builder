@@ -1,0 +1,58 @@
+name: prove-release-aab
+
+# THE RELEASE BRANCH OF tools/build.sh, WALKED IN CI RATHER THAN READ.
+#
+# build-apk proves the debug path on every push. The release path needs a keystore, and this
+# repository deliberately carries none - it is public. So the key is generated inside the run, used
+# for one build, and deleted: tools/prove-release-aab.sh explains the whole arrangement, including
+# what it does and does not prove.
+#
+# It does not run on a push: it proves a path, it does not build anyone's app. It runs when a pull
+# request touches the proof itself, because a workflow that has never run is a workflow nobody has
+# watched work, and the one place it must be seen working is the change that adds it.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'tools/prove-release-aab.sh'
+      - '.github/workflows/prove-release-aab.yml'
+
+permissions:
+  contents: read
+
+env:
+  BUNDLETOOL_VERSION: '1.17.2'
+  BUNDLETOOL_SHA256: '2d4ad908faea64047c1cc9cb747e6aa667c6ab192e09607bd16b67246a8cd6ae'
+
+jobs:
+  prove:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchain probe (what the runner already has)
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+          echo "SDK=${SDK:-<unset>}"
+          ls "$SDK/build-tools" 2>/dev/null | tr '\n' ' '; echo
+          BT="$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)"
+          "$BT/aapt2" version || true
+          "$BT/d8" --version || true
+          java -version
+          keytool -help >/dev/null 2>&1 && echo "keytool: present"
+          jarsigner -help >/dev/null 2>&1 && echo "jarsigner: present"
+
+      - name: Fetch bundletool (pinned by version and sha256, never cached)
+        run: |
+          set -euo pipefail
+          URL="https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/bundletool.jar" "$URL"
+          echo "${BUNDLETOOL_SHA256}  $RUNNER_TEMP/bundletool.jar" | sha256sum -c -
+          java -jar "$RUNNER_TEMP/bundletool.jar" version
+          echo "BUNDLETOOL_JAR=$RUNNER_TEMP/bundletool.jar" >> "$GITHUB_ENV"
+
+      - name: Prove the release aab path with a throwaway key generated here
+        run: tools/prove-release-aab.sh
