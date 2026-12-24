@@ -238,17 +238,39 @@ if [ "$AAB" = "1" ]; then
   [ -d "$PROTO/assets" ] && cp -r "$PROTO/assets" "$MOD/assets"
   cp "$DEX_OUT"/*.dex "$MOD/dex/" || die "no dex for the bundle"
   if [ -d "$PROJ/lib" ]; then cp -r "$PROJ/lib" "$MOD/lib"; note "added lib/ (prebuilt .so) to the bundle"; fi
-  ( cd "$MOD_ROOT" && zip -q -X -r "$WORK/base.zip" base ) || die "could not zip the module"
+  # THE MODULE ZIP'S ENTRIES ARE THE MODULE, NOT A DIRECTORY HOLDING IT. Zipping "$MOD_ROOT" put
+  # every file one level down, under base/, and bundletool rejected it on the second run of this
+  # path: "Module 'base' is missing mandatory file 'manifest/AndroidManifest.xml'". The entries are
+  # zipped from inside the module directory, so manifest/, resources.pb and dex/ sit at the root
+  # where the bundle format expects them.
+  MOD_ENTRIES=(manifest resources.pb dex)
+  [ -d "$MOD/res" ] && MOD_ENTRIES+=(res)
+  [ -d "$MOD/assets" ] && MOD_ENTRIES+=(assets)
+  [ -d "$MOD/lib" ] && MOD_ENTRIES+=(lib)
+  ( cd "$MOD" && zip -q -X -r "$WORK/base.zip" "${MOD_ENTRIES[@]}" ) || die "could not zip the module"
+  note "module zip entries: $(unzip -Z1 "$WORK/base.zip" | head -5 | tr '\n' ' ')"
   step_done "module zip"
 
-  BUNDLE_ARGS=(--modules="$WORK/base.zip" --output="$OUT/app-${CFG[BUILD_TYPE]}.aab")
-  APKS_ARGS=(--bundle="$OUT/app-${CFG[BUILD_TYPE]}.aab" --output="$WORK/universal.apks" --mode=universal)
+  AAB_FILE="$OUT/app-${CFG[BUILD_TYPE]}.aab"
+  BUNDLE_ARGS=(--modules="$WORK/base.zip" --output="$AAB_FILE")
+  APKS_ARGS=(--bundle="$AAB_FILE" --output="$WORK/universal.apks" --mode=universal)
+  # BUNDLETOOL'S build-bundle DOES NOT SIGN, and it refuses the flags that look as if it does:
+  # "Unrecognized flags: --ks, --ks-key-alias, --ks-pass, --key-pass". The first run of this path,
+  # on 24 Dec, died exactly there. The .aab is signed AFTER it is built, with jarsigner, which is
+  # the tool Play documents for a bundle; build-apks does sign the APKs it generates, so the --ks
+  # family stays on APKS_ARGS and only comes off BUNDLE_ARGS.
   if [ "${CFG[SIGN_MODE]}" = "keystore" ]; then
-    BUNDLE_ARGS+=(--ks "${CFG[SIGN_KEYSTORE]}" --ks-key-alias "${CFG[SIGN_ALIAS]}"
-                  --ks-pass "file:${CFG[SIGN_STORE_PASS]}" --key-pass "file:${CFG[SIGN_KEY_PASS]}")
     APKS_ARGS+=(--ks "${CFG[SIGN_KEYSTORE]}" --ks-key-alias "${CFG[SIGN_ALIAS]}"
                 --ks-pass "file:${CFG[SIGN_STORE_PASS]}" --key-pass "file:${CFG[SIGN_KEY_PASS]}")
-    note "bundle signed with the release keystore, alias ${CFG[SIGN_ALIAS]}"
+    # THE ALIAS GOES AFTER THE FILE, NOT IN THIS ARRAY. jarsigner's grammar is
+    # `jarsigner [options] jar-file alias`; with the alias inside the options the file became the
+    # alias and the run died with "Certificate chain not found for: out/app-debug.aab", which reads
+    # like a keystore problem and is an argument-order problem.
+    JARSIGN_ARGS=(-keystore "${CFG[SIGN_KEYSTORE]}"
+                  -storepass "$(cat "${CFG[SIGN_STORE_PASS]}")"
+                  -keypass "$(cat "${CFG[SIGN_KEY_PASS]}")")
+    JARSIGN_ALIAS="${CFG[SIGN_ALIAS]}"
+    note "the .aab will be signed with the release keystore, alias ${CFG[SIGN_ALIAS]}"
   else
     KS="${HOME}/.android/debug.keystore"
     REPO_DEBUG_KEY="$ROOT/signing/debug.keystore"
@@ -259,13 +281,22 @@ if [ "$AAB" = "1" ]; then
         -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
         -dname "CN=Android Debug,O=Android,C=US" >/dev/null 2>&1 || die "keytool could not create a debug keystore"
     fi
-    BUNDLE_ARGS+=(--ks "$KS" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android)
     APKS_ARGS+=(--ks "$KS" --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android)
-    note "bundle signed with the debug keystore (not for Play Store uploads)"
+    JARSIGN_ARGS=(-keystore "$KS" -storepass android -keypass android)
+    JARSIGN_ALIAS=androiddebugkey
+    note "the .aab will be signed with the debug keystore (not for Play Store uploads)"
   fi
 
   java -jar "$BUNDLETOOL_JAR" build-bundle "${BUNDLE_ARGS[@]}" || die "bundletool build-bundle failed"
-  java -jar "$BUNDLETOOL_JAR" validate --bundle="$OUT/app-${CFG[BUILD_TYPE]}.aab" \
+  jarsigner "${JARSIGN_ARGS[@]}" "$AAB_FILE" "$JARSIGN_ALIAS" || die "jarsigner could not sign the .aab"
+  # A BUNDLE NOBODY CHECKED IS A BUNDLE NOBODY SIGNED. jarsigner -verify exits 0 on a file it cannot
+  # find a signature in only when asked about something else, and prints "jar verified" when there is
+  # one, so the sentence is what is checked rather than the exit code alone.
+  jarsigner -verify "$AAB_FILE" > "$WORK/verify-aab.txt" 2>&1 || true
+  grep -q 'jar verified' "$WORK/verify-aab.txt" \
+    || die "the .aab this pipeline produced carries no signature: $(tail -3 "$WORK/verify-aab.txt" 2>/dev/null)"
+  note "the .aab is signed: $(grep -m1 'jar verified' "$WORK/verify-aab.txt")"
+  java -jar "$BUNDLETOOL_JAR" validate --bundle="$AAB_FILE" \
     || die "bundletool validate failed - the .aab this pipeline produced is not a valid bundle"
   step_done "bundle"
 
