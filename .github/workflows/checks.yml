@@ -36,3 +36,11 @@ jobs:
 
       - name: Cleanup job guard
         run: tools/check-cleanup.sh
+
+      # THE GUARD'S OWN RED-PROOF, IN CI RATHER THAN ON ONE MACHINE. Four local reds are this box
+      # agreeing with itself; a guard is only proved where someone other than its author runs it. This
+      # step mutates the workflow four ways - a force push, a branch deletion, contents: write, and a
+      # comment claiming the signing key is erased - and fails unless the guard refuses each one. The
+      # guard's refusals are printed, so the log shows them happening.
+      - name: Cleanup guard red-proof
+        run: tools/check-cleanup-red.sh
