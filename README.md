@@ -62,7 +62,11 @@ A zip that wraps everything in one top-level folder also works.
 
 `tools/config.py` reads it, writes the keystore and both passwords to 0600 files under the work directory, and prints only their paths - no secret value reaches the log. It refuses a release build with no `signing` block rather than quietly signing with the debug key.
 
-**The cost of this design, stated plainly:** the zip is uploaded to this repository, so the keystore is in this repository for as long as the build runs, and this repository is public by its owner's decision. The protection therefore has to come from the lifecycle rather than from visibility: the project and the key are deleted when the build finishes, and the branch is rewritten so nothing survives in history. Until that cleanup exists, do not upload a real keystore here.
+**The cost of this design, stated plainly:** the zip is uploaded to this repository, so the keystore is in this repository for as long as the build runs, and this repository is public by its owner's decision.
+
+- **The public route is fixture-only, and there is no condition on that.** A `project_url`, a committed `input/project.zip`, and delivery as a public release asset are for the synthetic samples and a throwaway key. `cleanup.yml` existing does not change it, and nothing else here lifts it.
+- **Cleanup is not confidentiality.** `cleanup.yml` deletes old workflow runs and their artifacts. That is housekeeping, and it removes the copies you can see. Deleting a run, rewriting a branch or expiring an artifact does not make a key that was published safe: a fork, a cache, a log, a download or an index may already hold it, and none of them is reachable from this repository.
+- **A real key goes through a private route, and this is not one.** A real keystore needs a private repository or a private input route so the archive is never public, the platform's own secret store rather than a key carried inside the archive, and private delivery to the person who asked. None of those exist here yet.
 
 ### AAB
 
